@@ -193,8 +193,16 @@ def generate_launch_description():
 
         last_spawn_action = spawn_robot
 
-    nav2_actions = []
-    for robot in robots:
+    # Firing all 4 robots' full Nav2 stacks (~9 processes each) in the same
+    # instant starves CPU/DDS discovery on startup and randomly crash-kills
+    # a handful of nodes per robot (e.g. planner_server, which is why
+    # global_costmap silently disappears for that robot). Stagger each
+    # robot's bringup and let use_respawn restart anything that still dies.
+    nav2_base_delay = 8.0
+    nav2_stagger_delay = 5.0
+
+    nav2_timers = []
+    for index, robot in enumerate(robots):
         namespace = robot['name']
         bringup_robot = IncludeLaunchDescription(
             PythonLaunchDescriptionSource(custom_bringup),
@@ -207,11 +215,18 @@ def generate_launch_description():
                 'use_sim_time': use_sim_time,
                 'autostart': 'true',
                 'use_composition': 'False',
-                'use_respawn': 'False',
+                'use_respawn': 'True',
                 'log_level': 'warn'
             }.items()
         )
-        nav2_actions.append(bringup_robot)
+        nav2_timers.append(
+            TimerAction(
+                period=nav2_base_delay + index * nav2_stagger_delay,
+                actions=[bringup_robot]
+            )
+        )
+
+    last_nav2_start = nav2_base_delay + (len(robots) - 1) * nav2_stagger_delay
 
     initial_pose_actions = []
     for robot in robots:
@@ -274,18 +289,13 @@ def generate_launch_description():
         condition=IfCondition(enable_rviz)
     )
 
-    start_nav2_timer = TimerAction(
-        period=8.0,
-        actions=nav2_actions
-    )
-
     start_initial_pose_timer = TimerAction(
-        period=15.0,
+        period=last_nav2_start + 12.0,
         actions=initial_pose_actions
     )
 
     start_rviz_timer = TimerAction(
-        period=18.0,
+        period=last_nav2_start + 0.0,
         actions=[rviz_cmd]
     )
 
@@ -293,7 +303,7 @@ def generate_launch_description():
         event_handler=OnProcessExit(
             target_action=last_spawn_action,
             on_exit=[
-                start_nav2_timer,
+                *nav2_timers,
                 start_rviz_timer,
                 start_initial_pose_timer
             ]

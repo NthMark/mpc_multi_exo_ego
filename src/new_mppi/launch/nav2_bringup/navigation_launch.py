@@ -48,7 +48,15 @@ def generate_launch_description():
     # =========================================================
     # REMAPPINGS - ĐÃ SỬA: Remap /tf về topic tương đối 'tf'
     # =========================================================
-    remappings = []
+    # global_costmap's static_layer subscribes to the relative "map" topic,
+    # which under the per-robot namespace resolves to e.g. /tb1/map (nothing
+    # publishes that). Remap it to the real global /map, same as amcl does
+    # in localization_launch.py, so the costmap picks up the actual static map
+    # instead of nav2_costmap_2d's default empty 5x5m costmap.
+    remappings = [
+        ('map', '/map'),
+        ('map_metadata', '/map_metadata')
+    ]
 
     param_substitutions = {
         'use_sim_time': use_sim_time,
@@ -63,6 +71,17 @@ def generate_launch_description():
 
         'base_frame_id': PythonExpression(
             ["'", namespace, "/base_footprint'"]
+        ),
+
+        # local_costmap and global_costmap each run in their own extra
+        # sub-namespace (e.g. /tb1/local_costmap), so their observation
+        # source's relative "topic: scan" resolves to
+        # /tb1/local_costmap/scan / /tb1/global_costmap/scan instead of the
+        # real /tb1/scan laser topic, so no obstacle ever reaches the
+        # costmap. Must be an ABSOLUTE topic (leading slash) so it isn't
+        # namespaced under the costmap's own sub-namespace again.
+        'topic': PythonExpression(
+            ["'/", namespace, "/scan'"]
         )
     }
 
@@ -70,6 +89,26 @@ def generate_launch_description():
         source_file=params_file,
         root_key='',
         param_rewrites=param_substitutions,
+        convert_types=False
+    )
+
+    # local_costmap and behavior_server both use "global_frame: odom" in
+    # nav2_params.yaml, but only base/odom frame keys get namespaced above.
+    # The bare "odom" frame never exists in TF (only "tb1/odom" etc. do),
+    # so Costmap2DROS::activate() hangs forever waiting for a transform to
+    # a frame that will never appear. global_costmap and bt_navigator use
+    # "global_frame: map", which must stay unnamespaced (shared frame), so
+    # this substitution is applied via a separate params file rather than
+    # rewriting "global_frame" for every node.
+    param_substitutions_odom_frame = dict(param_substitutions)
+    param_substitutions_odom_frame['global_frame'] = PythonExpression(
+        ["'", namespace, "/odom'"]
+    )
+
+    configured_params_odom_frame = RewrittenYaml(
+        source_file=params_file,
+        root_key='',
+        param_rewrites=param_substitutions_odom_frame,
         convert_types=False
     )
 
@@ -95,7 +134,7 @@ def generate_launch_description():
                 output='screen',
                 respawn=use_respawn,
                 respawn_delay=2.0,
-                parameters=[configured_params],
+                parameters=[configured_params_odom_frame],
                 arguments=['--ros-args', '--log-level', log_level],
                 remappings=remappings + [('cmd_vel', 'cmd_vel_nav')]
             ),
@@ -128,7 +167,7 @@ def generate_launch_description():
                 output='screen',
                 respawn=use_respawn,
                 respawn_delay=2.0,
-                parameters=[configured_params],
+                parameters=[configured_params_odom_frame],
                 arguments=['--ros-args', '--log-level', log_level],
                 remappings=remappings
             ),
@@ -192,7 +231,7 @@ def generate_launch_description():
                 package='nav2_controller',
                 plugin='nav2_controller::ControllerServer',
                 name='controller_server',
-                parameters=[configured_params],
+                parameters=[configured_params_odom_frame],
                 remappings=remappings + [('cmd_vel', 'cmd_vel_nav')]
             ),
             ComposableNode(
@@ -213,7 +252,7 @@ def generate_launch_description():
                 package='nav2_behaviors',
                 plugin='behavior_server::BehaviorServer',
                 name='behavior_server',
-                parameters=[configured_params],
+                parameters=[configured_params_odom_frame],
                 remappings=remappings
             ),
             ComposableNode(
